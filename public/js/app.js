@@ -2,6 +2,7 @@ var allProducts = [];
 var cartQuantities = {}; // productId -> qty
 var activeCategory = 'all';
 var customersList = [];
+var previewRevision = 0;
 
 function get(url, cb) {
   var x = new XMLHttpRequest();
@@ -16,10 +17,14 @@ function get(url, cb) {
   x.send();
 }
 
-function post(url, data, cb) {
+function post(url, data, cb, requestKey) {
   var x = new XMLHttpRequest();
   x.open('POST', url);
   x.setRequestHeader('Content-Type', 'application/json');
+  if (requestKey) x.setRequestHeader('Idempotency-Key', requestKey);
+  x.timeout = 15000;
+  x.onerror = function () { cb(0, { error: 'Request failed. Check your connection and try again.' }); };
+  x.ontimeout = function () { cb(0, { error: 'Request timed out. Try again.' }); };
   x.onload = function () {
     var parsed = {};
     try {
@@ -30,6 +35,27 @@ function post(url, data, cb) {
     cb(x.status, parsed);
   };
   x.send(JSON.stringify(data));
+}
+
+function submitOnce(button, url, data, cb) {
+  if (button.disabled) return;
+  var payload = url + ':' + JSON.stringify(data);
+  if (button.pendingPayload !== payload) {
+    var bytes = window.crypto.getRandomValues(new Uint8Array(16));
+    button.pendingKey = Array.prototype.map.call(bytes, function (byte) {
+      return ('0' + byte.toString(16)).slice(-2);
+    }).join('');
+    button.pendingPayload = payload;
+  }
+  button.disabled = true;
+  post(url, data, function (status, res) {
+    button.disabled = false;
+    if (status === 201) {
+      button.pendingKey = null;
+      button.pendingPayload = null;
+    }
+    cb(status, res);
+  }, button.pendingKey);
 }
 
 function fmtMoney(n) {
@@ -161,6 +187,7 @@ function getSelectedCartItems() {
 }
 
 function updateCartPreview() {
+  var revision = ++previewRevision;
   var items = getSelectedCartItems();
   var countEl = document.getElementById('cart-count');
   var listEl = document.getElementById('cart-items-list');
@@ -180,6 +207,7 @@ function updateCartPreview() {
     document.getElementById('preview-discount').textContent = '-₹0.00';
     document.getElementById('preview-tax').textContent = '₹0.00';
     document.getElementById('preview-total').textContent = '₹0.00';
+    feedbackEl.className = 'field-hint';
     feedbackEl.textContent = '';
     return;
   }
@@ -194,9 +222,19 @@ function updateCartPreview() {
   }
   listEl.className = '';
   listEl.innerHTML = miniHtml;
+  ['subtotal', 'discount', 'tax', 'total'].forEach(function (field) {
+    document.getElementById('preview-' + field).textContent = '—';
+  });
+  feedbackEl.className = 'field-hint';
+  feedbackEl.textContent = '';
 
   post('/api/pricing/preview', { items: items, coupon: couponCode }, function (status, res) {
-    if (!res || !res.totals) return;
+    if (revision !== previewRevision) return;
+    if (!res || !res.totals) {
+      feedbackEl.className = 'field-hint err';
+      feedbackEl.textContent = (res && res.error) ? res.error : 'Price preview failed';
+      return;
+    }
     var t = res.totals;
     document.getElementById('preview-subtotal').textContent = fmtMoney(t.subtotal);
     document.getElementById('preview-discount').textContent = '-' + fmtMoney(t.discount);
@@ -271,6 +309,9 @@ function loadOrders() {
       }).join(', ');
 
       var st = o.status || 'completed';
+      var dispatchBtn = st === 'pending'
+        ? ' <button type="button" class="btn btn-ghost" onclick="dispatchOrder(' + o.id + ')">Mark Dispatched</button>'
+        : '';
       var cancelBtn = st !== 'cancelled'
         ? ' <button type="button" class="btn btn-danger-outline" onclick="cancelOrder(' + o.id + ')">Cancel</button>'
         : '';
@@ -289,7 +330,7 @@ function loadOrders() {
         '<td><span class="status-pill ' + st + '">' + st + '</span></td>' +
         '<td class="r" style="white-space:nowrap">' +
         '<a class="btn-link" href="/orders/' + o.id + '/invoice" target="_blank">Invoice &nearr;</a>' +
-        cancelBtn +
+        dispatchBtn + cancelBtn +
         '</td>' +
         '</tr>';
     }
@@ -301,6 +342,21 @@ function loadOrders() {
     document.querySelector('#orders tbody').innerHTML = html;
   });
 }
+
+window.dispatchOrder = function (orderId) {
+  var msgEl = document.getElementById('orders-action-msg');
+  post('/api/orders/' + orderId + '/dispatch', {}, function (status, res) {
+    if (status === 200) {
+      msgEl.className = 'ok';
+      msgEl.textContent = 'Order #' + orderId + ' marked as dispatched.';
+      loadOrders();
+      loadDashboardSummary();
+    } else {
+      msgEl.className = 'err';
+      msgEl.textContent = (res && res.error) ? res.error : 'Failed to dispatch order';
+    }
+  });
+};
 
 window.cancelOrder = function (orderId) {
   var msgEl = document.getElementById('orders-action-msg');
@@ -517,7 +573,7 @@ document.getElementById('place').onclick = function () {
     coupon: document.getElementById('coupon').value
   };
 
-  post('/api/orders', payload, function (status, res) {
+  submitOnce(this, '/api/orders', payload, function (status, res) {
     if (status === 201) {
       cartQuantities = {};
       msg.className = 'ok';
@@ -529,7 +585,7 @@ document.getElementById('place').onclick = function () {
       loadCustomersDropdown();
     } else {
       msg.className = 'err';
-      msg.innerHTML = (res && res.error) ? res.error : 'Order failed';
+      msg.textContent = (res && res.error) ? res.error : 'Order failed';
     }
   });
 };
@@ -553,7 +609,7 @@ document.getElementById('btn-record-settlement').onclick = function () {
   var note = document.getElementById('settle-note').value;
   var khataMsg = document.getElementById('khata-msg');
 
-  post('/api/customers/' + custId + '/settle', {
+  submitOnce(this, '/api/customers/' + custId + '/settle', {
     amount: amount,
     mode: mode,
     note: note
