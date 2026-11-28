@@ -6,8 +6,12 @@ var app = require('../server');
 var inventory = require('../lib/inventory');
 var store = require('../lib/store');
 
-async function startApp(t, products) {
-  var db = { products: products, orders: [], nextOrderId: 1007 };
+async function startApp(t, products, initialOrder) {
+  var db = {
+    products: products,
+    orders: initialOrder ? [initialOrder] : [],
+    nextOrderId: initialOrder ? initialOrder.id + 1 : 1007
+  };
 
   t.mock.method(store, 'read', function () {
     return structuredClone(db);
@@ -141,4 +145,55 @@ test('releasing a wholesale quote lowers reservations without changing physical 
 
   assert.deepEqual(product, { id: 1, stock: 6, reserved: 1 });
   assert.equal(inventory.getSellableStock(product), 5);
+});
+
+test('cancelling an exact-stock pending sale makes both last units sellable again', async function (t) {
+  var baseUrl = await startApp(t, [
+    { id: 1, sku: 'DRY-001', name: 'A2 Gir Cow Ghee 500ml', price: 400, stock: 1, reserved: 0 },
+    { id: 2, sku: 'SPC-001', name: 'Byadgi Chilli Powder', price: 100, stock: 4, reserved: 3 }
+  ]);
+  var items = [{ id: 1, qty: 1 }, { id: 2, qty: 1 }];
+
+  var created = await postJson(baseUrl + '/api/orders', { status: 'pending', items: items });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.id, 1007);
+  assert.equal(created.body.status, 'pending');
+  assert.deepEqual(await stockLevels(baseUrl), [['DRY-001', 0, 0, 0], ['SPC-001', 3, 3, 0]]);
+  assert.deepEqual(await postJson(baseUrl + '/api/orders', { items: [{ id: 2, qty: 1 }] }), {
+    status: 409,
+    body: { error: 'Byadgi Chilli Powder is out of stock (0 sellable available)' }
+  });
+
+  var cancelled = await postJson(baseUrl + '/api/orders/1007/cancel', { reason: 'Cancelled from Order Register' });
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.body.status, 'cancelled');
+  assert.deepEqual(await stockLevels(baseUrl), [['DRY-001', 1, 0, 1], ['SPC-001', 4, 3, 1]]);
+  assert.equal((await postJson(baseUrl + '/api/orders', { items: items })).status, 201);
+  assert.deepEqual(await stockLevels(baseUrl), [['DRY-001', 0, 0, 0], ['SPC-001', 3, 3, 0]]);
+});
+
+test('cancelling a previously saved pending order restores its stock without changing reservations', async function (t) {
+  var baseUrl = await startApp(t, [
+    { id: 1, sku: 'DRY-001', name: 'A2 Gir Cow Ghee 500ml', stock: 3, reserved: 0 },
+    { id: 2, sku: 'TEST-OIL', name: 'Sunflower Oil', stock: 6, reserved: 3 }
+  ], { id: 1007, status: 'pending', items: [{ id: 1, qty: 2 }, { id: 2, qty: 2 }] });
+
+  var cancelled = await postJson(baseUrl + '/api/orders/1007/cancel', { reason: 'Cancelled from Order Register' });
+
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.body.status, 'cancelled');
+  assert.deepEqual(await stockLevels(baseUrl), [['DRY-001', 5, 0, 5], ['TEST-OIL', 8, 3, 5]]);
+});
+
+test('CURRENT BEHAVIOUR: retrying a legacy cancellation does not recover stock that was never restored', async function (t) {
+  var baseUrl = await startApp(t, [
+    { id: 1, sku: 'DRY-001', name: 'A2 Gir Cow Ghee 500ml', stock: 0, reserved: 0 }
+  ], { id: 1007, status: 'cancelled', items: [{ id: 1, qty: 1 }] });
+
+  assert.deepEqual(await postJson(baseUrl + '/api/orders/1007/cancel', {}), {
+    status: 400,
+    body: { error: 'Order #1007 is already cancelled' }
+  });
+  assert.equal(store.write.mock.callCount(), 0);
+  assert.deepEqual(await stockLevels(baseUrl), [['DRY-001', 0, 0, 0]]);
 });
