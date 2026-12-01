@@ -123,8 +123,10 @@ router.post('/orders/:id/cancel', function (req, res) {
     return res.status(400).json({ error: result.error });
   }
 
-  store.appendAudit(db, 'ORDER_CANCELLED', 'Order #' + result.order.id + ' cancelled');
-  store.write(db);
+  if (!result.alreadyCancelled) {
+    store.appendAudit(db, 'ORDER_CANCELLED', 'Order #' + result.order.id + ' cancelled');
+    store.write(db);
+  }
 
   res.json(result.order);
 });
