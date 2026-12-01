@@ -131,10 +131,12 @@ test('cancelling a pending order restores physical and sellable stock once', asy
   assert.equal(stored.status, 200);
   assert.equal((await stored.json()).status, 'cancelled');
 
-  assert.deepEqual(await postJson(baseUrl + '/api/orders/1007/cancel', {}), {
-    status: 400,
-    body: { error: 'Order #1007 is already cancelled' }
+  var writes = store.write.mock.callCount();
+  assert.deepEqual(await postJson(baseUrl + '/api/orders/1007/cancel', { reason: 'Retry' }), {
+    status: 200,
+    body: cancelled.body
   });
+  assert.equal(store.write.mock.callCount(), writes);
   assert.deepEqual(await stockLevels(baseUrl), initialStock);
 });
 
@@ -185,15 +187,15 @@ test('cancelling a previously saved pending order restores its stock without cha
   assert.deepEqual(await stockLevels(baseUrl), [['DRY-001', 5, 0, 5], ['TEST-OIL', 8, 3, 5]]);
 });
 
-test('CURRENT BEHAVIOUR: retrying a legacy cancellation does not recover stock that was never restored', async function (t) {
+test('retrying a legacy cancellation returns the order without changing historical stock', async function (t) {
   var baseUrl = await startApp(t, [
     { id: 1, sku: 'DRY-001', name: 'A2 Gir Cow Ghee 500ml', stock: 0, reserved: 0 }
   ], { id: 1007, status: 'cancelled', items: [{ id: 1, qty: 1 }] });
 
-  assert.deepEqual(await postJson(baseUrl + '/api/orders/1007/cancel', {}), {
-    status: 400,
-    body: { error: 'Order #1007 is already cancelled' }
-  });
+  var retried = await postJson(baseUrl + '/api/orders/1007/cancel', {});
+  assert.equal(retried.status, 200);
+  assert.equal(retried.body.id, 1007);
+  assert.equal(retried.body.status, 'cancelled');
   assert.equal(store.write.mock.callCount(), 0);
   assert.deepEqual(await stockLevels(baseUrl), [['DRY-001', 0, 0, 0]]);
 });

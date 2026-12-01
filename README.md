@@ -88,14 +88,14 @@ flowchart TD
     Pending -->|Yes| Complete["Mark completed and save audit entry"]
     Pending -->|No| Reject["Reject dispatch"]
     Action -->|Cancel| Cancelled{"Order already cancelled?"}
-    Cancelled -->|Yes| Return["Reject repeat cancellation with HTTP 400"]
+    Cancelled -->|Yes| Return["Return existing order with HTTP 200"]
     Cancelled -->|No| Restore["Mark cancelled and restore stock"]
     Restore --> Khata{"Billed to Khata?"}
     Khata -->|Yes| Reverse["Reverse the order debit"] --> Save["Save order and audit entry"]
     Khata -->|No| Save
 ```
 
-A repeat cancellation returns HTTP `400` and skips database writes, stock adjustments, and Khata reversals. If a historical cancellation left stock understated, verify the affected quantities against stock movement records or a physical count before correcting them.
+A repeat cancellation returns the existing order with HTTP `200` and skips database writes, stock adjustments, and Khata reversals. This includes legacy cancellations.
 
 ## Khata settlement flow
 
